@@ -1,8 +1,8 @@
 """tigerai-byok: TigerAI ICES assessments for your own target-indication pairs, with your own OpenAI API key.
 
   tigerai-byok estimate pairs.tsv                                # cost estimate; sends nothing
-  tigerai-byok run pairs.tsv --out runs/mine --max-usd 20        # asks, submits, waits, writes results.tsv
-  tigerai-byok run pairs.tsv --out runs/now --max-usd 5 --api standard   # immediate answers, full price
+  tigerai-byok run pairs.tsv --out runs/mine --max-usd 20        # asks, sends, writes results.tsv
+  tigerai-byok run pairs.tsv --out runs/cheap --max-usd 10 --api batch   # Batch API: half price, within 24 h
   tigerai-byok run --out runs/mine --max-usd 20                  # resume a stopped run
   tigerai-byok status --out runs/mine                            # check once, collect finished batches
   tigerai-byok verify --out runs/mine --max-usd 5                # verification workflow on the results
@@ -88,6 +88,15 @@ def _run_pairs(a) -> list[dict]:
 
 
 # ------------------------------------------------------------------------------------------- shared
+def _resolve_api(a, batch_started: bool):
+    """--api as given; otherwise the mode a resumed run started in, else the standard API."""
+    if a.api is None:
+        a.api = "batch" if batch_started else "standard"
+        if batch_started:
+            log("resuming with the Batch API, as this run started")
+    return a.api
+
+
 def _pricing(a):
     return Pricing(a.usd_per_m_input, a.usd_per_m_output, a.batch_discount if a.api == "batch" else 1.0)
 
@@ -105,7 +114,7 @@ def _client(a):
 
 def _estimate_lines(n, pricing, api):
     return [f"{n:,} pairs x ~{AVG_INPUT_TOKENS:,} input + ~{AVG_OUTPUT_TOKENS:,} output tokens per query",
-            f"{api} API at ${pricing.i}/M input, ${pricing.o}/M output, price factor {pricing.f}: "
+            f"{'Batch' if api == 'batch' else 'standard'} API at ${pricing.i}/M input, ${pricing.o}/M output, price factor {pricing.f}: "
             f"~${pricing.per_query():.3f} per pair, ~${n * pricing.per_query():,.2f} in total "
             f"(output length varies, so the actual cost can differ)"]
 
@@ -139,6 +148,7 @@ def write_results(out):
 
 # ------------------------------------------------------------------------------------------- commands
 def cmd_estimate(a):
+    _resolve_api(a, False)
     for ln in _estimate_lines(len(read_pairs(a.pairs)), _pricing(a), a.api):
         log(ln)
 
@@ -146,6 +156,8 @@ def cmd_estimate(a):
 def cmd_run(a):
     out = Path(a.out)
     pairs = _run_pairs(a)
+    st = out / "state.json"
+    _resolve_api(a, st.exists() and bool(json.loads(st.read_text()).get("batches")))
     pricing = _pricing(a)
     client = None if a.dry_run else _client(a)
     r = Runner(pairs, out, client, pricing, chunk=a.chunk, max_usd=a.max_usd, poll=a.poll)
@@ -192,6 +204,7 @@ def cmd_verify(a):
     n_raw = sum((out / "raw" / f"{p['pair_id']}.json").exists() for p in pairs)
     n_done = sum((out / "verify" / f"{p['pair_id']}.json").exists() for p in pairs)
     todo = n_raw - n_done
+    _resolve_api(a, (out / "verify" / "batch_state.json").exists())
     per = STD_USD_PER_PAIR * (0.5 if a.api == "batch" else 1.0)
     log(f"{n_raw:,} scored pairs, {n_done:,} already verified, {todo:,} to verify: ~${todo * per:,.2f} "
         f"(GPT-5 mini, {a.api} API; spend limit --max-usd {a.max_usd:,.2f})")
@@ -224,13 +237,13 @@ def main(argv=None):
         g.add_argument("--batch-discount", type=float, default=0.5, help="Batch API price factor")
 
     def api(p, what):
-        p.add_argument("--api", choices=["batch", "standard"], default="batch",
-                       help=f"batch: OpenAI Batch API, half price, {what} (default); "
-                            "standard: immediate answers at full price")
+        p.add_argument("--api", choices=["standard", "batch"], default=None,
+                       help="standard: OpenAI standard API, results as they arrive (default for a new run); "
+                            f"batch: OpenAI Batch API at half price, {what}")
 
     p = sub.add_parser("estimate", help="cost estimate for a pairs file; sends nothing")
     p.add_argument("pairs", help="TSV or CSV with columns target, indication")
-    api(p, "usually minutes to hours")
+    api(p, "within 24 hours")
     pricing(p)
     p.set_defaults(fn=cmd_estimate)
 
@@ -240,7 +253,7 @@ def main(argv=None):
     p.add_argument("--max-usd", type=float, required=True, help="spend limit; nothing new is submitted beyond it")
     p.add_argument("--dry-run", action="store_true", help="write the request files only; send nothing")
     p.add_argument("--yes", action="store_true", help="skip the confirmation prompt")
-    api(p, "usually minutes to hours")
+    api(p, "within 24 hours (a resumed run keeps its mode)")
     p.add_argument("--workers", type=int, default=8, help="parallel requests with --api standard (default 8)")
     p.add_argument("--chunk", type=int, default=2000, help=argparse.SUPPRESS)
     p.add_argument("--poll", type=int, default=120, help=argparse.SUPPRESS)
@@ -254,7 +267,7 @@ def main(argv=None):
     p = sub.add_parser("verify", help="run the verification and adjudication workflow on a run's results")
     p.add_argument("--out", required=True, help="run directory (with raw/ from `run`)")
     p.add_argument("--max-usd", type=float, required=True, help="spend limit for the verification agents")
-    api(p, "resumable")
+    api(p, "in rounds (a resumed run keeps its mode)")
     p.add_argument("--mesh", help="TSV/CSV with target, indication, mesh: MeSH IDs for the condition check "
                                   "(otherwise the `mesh` column of the pairs file, or the indication name)")
     p.add_argument("--data-dir", help="reference data directory (default ~/.cache/tigerai-byok/...)")

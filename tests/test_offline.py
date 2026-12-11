@@ -157,7 +157,7 @@ class TestEndToEnd(unittest.TestCase):
         cli._client = lambda a: fake
         with redirect_stdout(io.StringIO()):
             cli.main(["run", str(self.tmp / "pairs.tsv"), "--out", str(out), "--max-usd", "5", "--yes",
-                      "--poll", "0", "--chunk", "2"])
+                      "--api", "batch", "--poll", "0", "--chunk", "2"])
         st = json.loads((out / "state.json").read_text())
         names = [b["name"] for b in st["batches"]]
         self.assertTrue(st["batches"][0].get("counts_as_round") is False, names)   # queue rejection, resubmitted
@@ -174,9 +174,12 @@ class TestEndToEnd(unittest.TestCase):
             self.assertEqual(res[pid]["verdict"], ans["verdict"])
             self.assertEqual(float(res[pid]["ICES"]), float(ans["scores"]["ICES"]))
         self.assertGreater(st["spent_usd"], 0)
-        # resume without the pairs file is a no-op once done; a different pair list is refused
-        with redirect_stdout(io.StringIO()):
+        # resume without the pairs file (and without --api) keeps the Batch mode and is a no-op once done;
+        # a different pair list is refused
+        buf = io.StringIO()
+        with redirect_stdout(buf):
             cli.main(["run", "--out", str(out), "--max-usd", "5", "--yes", "--poll", "0"])
+        self.assertIn("resuming with the Batch API", buf.getvalue())
         (self.tmp / "other.tsv").write_text("target\tindication\nPCSK9\tHypercholesterolemia\n")
         with self.assertRaises(SystemExit):
             cli.main(["run", str(self.tmp / "other.tsv"), "--out", str(out), "--max-usd", "5", "--yes"])
@@ -236,11 +239,13 @@ class TestEndToEnd(unittest.TestCase):
         with redirect_stdout(buf):
             cli.main(["estimate", str(self.tmp / "pairs.tsv")])
         self.assertIn("3 pairs", buf.getvalue())
+        self.assertIn("standard API", buf.getvalue())                          # the default
+        self.assertIn("~$0.132 per pair", buf.getvalue())
         buf = io.StringIO()
         with redirect_stdout(buf):
-            cli.main(["estimate", str(self.tmp / "pairs.tsv"), "--api", "standard"])
-        self.assertIn("standard API", buf.getvalue())
-        self.assertIn("~$0.132 per pair", buf.getvalue())
+            cli.main(["estimate", str(self.tmp / "pairs.tsv"), "--api", "batch"])
+        self.assertIn("Batch API", buf.getvalue())
+        self.assertIn("~$0.066 per pair", buf.getvalue())
 
 
 if __name__ == "__main__":

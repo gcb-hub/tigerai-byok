@@ -1,8 +1,8 @@
 # tigerai-byok
 
-Score your own target–indication pairs with TigerAI, using your own OpenAI API key (BYOK). Requests go either
-through the OpenAI Batch API (half price, results within 24 hours) or through the standard API (full price,
-results as they arrive).
+Score your own target–indication pairs with TigerAI, using your own OpenAI API key (BYOK). Requests go through
+the standard OpenAI API (results as they arrive) or, at half the price, through the OpenAI Batch API (results
+within 24 hours).
 
 TigerAI rates the causal human genetic evidence that a target (gene) is relevant to an indication (disease),
 using GPT-5 and a structured evidence protocol (ICES). Each request is the one used for the GPT-5 assessments in
@@ -46,20 +46,21 @@ export OPENAI_API_KEY=sk-...
    tigerai-byok run pairs.tsv --out runs/mine --max-usd 20
    ```
 
-   This shows the estimate, asks for confirmation, submits the requests, waits for the Batch API (usually
-   minutes to hours, at most 24 hours) and writes the results. If it is interrupted, run
-   `tigerai-byok run --out runs/mine --max-usd 20` to resume. `tigerai-byok status --out runs/mine` checks a
-   run once. A failed request is resubmitted, up to three attempts in total.
+   This shows the estimate, asks for confirmation, sends the requests to the standard Responses API, eight at
+   a time (`--workers`), and writes each result as it arrives. If it is interrupted, run
+   `tigerai-byok run --out runs/mine --max-usd 20` to resume. A failed request is resent, up to three attempts
+   in total.
 
-   For results without the Batch queue, add `--api standard`:
+   To pay half the price, add `--api batch`:
 
    ```bash
-   tigerai-byok run pairs.tsv --out runs/now --max-usd 5 --api standard
+   tigerai-byok run pairs.tsv --out runs/cheap --max-usd 10 --api batch
    ```
 
-   Requests then go to the standard Responses API, eight at a time (`--workers`), and each result is written
-   as it arrives. This costs twice as much as the Batch API. The request is the same in both modes; the paper's
-   primary ("streaming") run used the standard API and its replication run the Batch API.
+   The requests then go to the OpenAI Batch API, which returns them within 24 hours (usually minutes to
+   hours); the command waits and writes the results. A resumed run keeps the mode it started with, and
+   `tigerai-byok status --out runs/cheap` checks a Batch run once. The request is the same in both modes; the
+   paper's primary ("streaming") run used the standard API and its replication run the Batch API.
 
 ## Output
 
@@ -92,8 +93,8 @@ on the results of a run:
 tigerai-byok verify --out runs/mine --max-usd 5
 ```
 
-The agents are GPT-5 mini (`gpt-5-mini-2025-08-07`) on your key: about **$0.0045 per pair** with the Batch API (the
-default; resumable, usually minutes) or $0.009 with `--api standard` (immediate, about a minute per pair). On first
+The agents are GPT-5 mini (`gpt-5-mini-2025-08-07`) on your key: about **$0.009 per pair** with the standard API (the
+default; about a minute per pair) or $0.0045 with `--api batch` (resumable, usually minutes). On first
 use it downloads the reference data (~50 MB, MeSH, HGNC, Reactome, MGI and ontology mappings; sources and licenses
 in its README.txt) to `~/.cache/tigerai-byok/`; `tigerai-byok verify-data` does only that.
 
@@ -111,11 +112,10 @@ agent calls and cost) and `verify/<pair>.json` (every claim and citation with it
 
 ## Cost
 
-At the default prices ($1.25 and $10 per 1M input and output tokens) a pair costs about **$0.066** with the
-Batch API (50% discount) and about $0.132 with the standard API (on average 3,343 input and 12,785 output
-tokens). For example, 1,000 pairs cost about $66 with the Batch API, and one disease against all 20,097
-protein-coding genes about $1,330. `tigerai-byok estimate pairs.tsv --api standard` gives the standard-API
-estimate. Output length varies, so the actual cost can differ. If OpenAI's prices change, pass
+At the default prices ($1.25 and $10 per 1M input and output tokens) a pair costs about **$0.132** with the
+standard API and about $0.066 with the Batch API (50% discount; on average 3,343 input and 12,785 output
+tokens). For example, 1,000 pairs cost about $132 with the standard API, and one disease against all 20,097
+protein-coding genes about $2,650. `tigerai-byok estimate pairs.tsv --api batch` gives the Batch estimate. Output length varies, so the actual cost can differ. If OpenAI's prices change, pass
 `--usd-per-m-input`, `--usd-per-m-output` and `--batch-discount`.
 
 `--max-usd` is required. Spend is tracked from the token use the API reports, and nothing new is submitted once
