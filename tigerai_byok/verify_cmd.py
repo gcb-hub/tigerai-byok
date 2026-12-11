@@ -1,4 +1,4 @@
-"""`tigerai-batch verify`: the agentic verification and adjudication workflow of the TigerAI paper, run on the
+"""`tigerai-byok verify`: the agentic verification and adjudication workflow of the TigerAI paper, run on the
 assessments of a batch run. The same code as the web service (package `verification/`, copied unchanged):
 
   (a) database tools look up every citation (PubMed, Crossref, doi.org, OpenAlex, OMIM, OLS, Reactome, HGNC,
@@ -156,7 +156,7 @@ class AgentBatch:
             with open(path, "rb") as fh:
                 fo = self.client.files.create(file=fh, purpose="batch")
             bt = self.client.batches.create(input_file_id=fo.id, endpoint="/v1/responses", completion_window="24h",
-                                            metadata={"project": "tigerai-batch-verify", "name": nm})
+                                            metadata={"project": "tigerai-byok-verify", "name": nm})
             for cid, _ in part:
                 self.state["attempts"][cid] = self.state["attempts"].get(cid, 0) + 1
             self.state["batches"].append({"name": nm, "batch_id": bt.id, "ids": [c for c, _ in part],

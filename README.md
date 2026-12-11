@@ -1,6 +1,8 @@
-# tigerai-batch
+# tigerai-byok
 
-Score your own target–indication pairs with TigerAI, using your own OpenAI API key and the OpenAI Batch API.
+Score your own target–indication pairs with TigerAI, using your own OpenAI API key (BYOK). Requests go either
+through the OpenAI Batch API (half price, results within 24 hours) or through the standard API (full price,
+results as they arrive).
 
 TigerAI rates the causal human genetic evidence that a target (gene) is relevant to an indication (disease),
 using GPT-5 and a structured evidence protocol (ICES). Each request is the one used for the GPT-5 assessments in
@@ -13,8 +15,8 @@ and no tools. For a few pairs, or for pairs already assessed in the paper, use t
 Python 3.9 or later.
 
 ```bash
-git clone https://github.com/gcb-hub/tigerai-batch.git
-cd tigerai-batch
+git clone https://github.com/gcb-hub/tigerai-byok.git
+cd tigerai-byok
 pip install .
 export OPENAI_API_KEY=sk-...
 ```
@@ -35,19 +37,29 @@ export OPENAI_API_KEY=sk-...
 2. Check the cost (nothing is sent):
 
    ```bash
-   tigerai-batch estimate pairs.tsv
+   tigerai-byok estimate pairs.tsv
    ```
 
 3. Run:
 
    ```bash
-   tigerai-batch run pairs.tsv --out runs/mine --max-usd 20
+   tigerai-byok run pairs.tsv --out runs/mine --max-usd 20
    ```
 
    This shows the estimate, asks for confirmation, submits the requests, waits for the Batch API (usually
    minutes to hours, at most 24 hours) and writes the results. If it is interrupted, run
-   `tigerai-batch run --out runs/mine --max-usd 20` to resume. `tigerai-batch status --out runs/mine` checks a
+   `tigerai-byok run --out runs/mine --max-usd 20` to resume. `tigerai-byok status --out runs/mine` checks a
    run once. A failed request is resubmitted, up to three attempts in total.
+
+   For results without the Batch queue, add `--api standard`:
+
+   ```bash
+   tigerai-byok run pairs.tsv --out runs/now --max-usd 5 --api standard
+   ```
+
+   Requests then go to the standard Responses API, eight at a time (`--workers`), and each result is written
+   as it arrives. This costs twice as much as the Batch API. The request is the same in both modes; the paper's
+   primary ("streaming") run used the standard API and its replication run the Batch API.
 
 ## Output
 
@@ -58,7 +70,7 @@ In the run directory:
   Strong), token use and the model's integration summary.
 - `raw/`: the full response for each pair, including the evidence items and the citations behind each score.
 
-The citations are the model's own. `tigerai-batch verify` (below) checks them.
+The citations are the model's own. `tigerai-byok verify` (below) checks them.
 
 ## Verify
 
@@ -77,13 +89,13 @@ on the results of a run:
    at 3.9, so at most Moderate); every other finding is a label on the citation or claim.
 
 ```bash
-tigerai-batch verify --out runs/mine --max-usd 5
+tigerai-byok verify --out runs/mine --max-usd 5
 ```
 
 The agents are GPT-5 mini (`gpt-5-mini-2025-08-07`) on your key: about **$0.0045 per pair** with the Batch API (the
 default; resumable, usually minutes) or $0.009 with `--api standard` (immediate, about a minute per pair). On first
 use it downloads the reference data (~50 MB, MeSH, HGNC, Reactome, MGI and ontology mappings; sources and licenses
-in its README.txt) to `~/.cache/tigerai-batch/`; `tigerai-batch verify-data` does only that.
+in its README.txt) to `~/.cache/tigerai-byok/`; `tigerai-byok verify-data` does only that.
 
 The condition check needs the indication's MeSH descriptor. Add a `mesh` column (e.g. `D005922`) to the pairs file,
 or pass `--mesh file.tsv`; otherwise the indication name is matched to MeSH headings and entry terms, and pairs
@@ -91,7 +103,7 @@ without a match are verified without the condition check.
 
 Optional keys (environment variables) for the database tools: `NCBI_API_KEY` (faster PubMed and MeSH lookups),
 `OPENALEX_API_KEY` (abstracts for DOIs) and `OMIM_API_KEY` (OMIM entries; without it, OMIM citations are labelled
-unverified). Lookups are cached for 30 days in `~/.cache/tigerai-batch/lookup_cache.sqlite`.
+unverified). Lookups are cached for 30 days in `~/.cache/tigerai-byok/lookup_cache.sqlite`.
 
 Outputs: `verification.tsv` (one row per pair: adjusted verdict and ICES, whether the score changed, the condition
 check, citation counts verified / repaired / unverified / removed, human-genetics evidence level, claim counts,
@@ -99,10 +111,12 @@ agent calls and cost) and `verify/<pair>.json` (every claim and citation with it
 
 ## Cost
 
-At the default prices ($1.25 and $10 per 1M input and output tokens, with the 50% Batch discount) a pair costs
-about **$0.066** (on average 3,343 input and 12,785 output tokens). For example, 1,000 pairs cost about $66, and
-one disease against all 20,097 protein-coding genes about $1,330. Output length varies, so the actual cost can
-differ. If OpenAI's prices change, pass `--usd-per-m-input`, `--usd-per-m-output` and `--batch-discount`.
+At the default prices ($1.25 and $10 per 1M input and output tokens) a pair costs about **$0.066** with the
+Batch API (50% discount) and about $0.132 with the standard API (on average 3,343 input and 12,785 output
+tokens). For example, 1,000 pairs cost about $66 with the Batch API, and one disease against all 20,097
+protein-coding genes about $1,330. `tigerai-byok estimate pairs.tsv --api standard` gives the standard-API
+estimate. Output length varies, so the actual cost can differ. If OpenAI's prices change, pass
+`--usd-per-m-input`, `--usd-per-m-output` and `--batch-discount`.
 
 `--max-usd` is required. Spend is tracked from the token use the API reports, and nothing new is submitted once
 the projected total would exceed the limit. `--dry-run` writes the request files without sending anything.
@@ -114,9 +128,9 @@ python -m unittest discover -s tests -v
 ```
 
 The tests make no API calls and no network requests. They check that the request equals the paper's request, run
-the whole Batch cycle against a fake client that replays stored GPT-5 responses, and verify four benchmark
+the whole Batch cycle and the standard-API path against a fake client that replays stored GPT-5 responses, and verify four benchmark
 assessments of the paper with stored lookups and agent answers (standard and Batch path); the labels must equal the
-released ones. The verification tests need the reference data (`tigerai-batch verify-data`) and are skipped
+released ones. The verification tests need the reference data (`tigerai-byok verify-data`) and are skipped
 without it.
 
 ## Citation

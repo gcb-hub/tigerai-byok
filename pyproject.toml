@@ -3,19 +3,19 @@ requires = ["setuptools>=61"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "tigerai-batch"
-version = "0.3.0"
-description = "Score your own target-indication pairs with TigerAI (GPT-5, ICES protocol) via the OpenAI Batch API"
+name = "tigerai-byok"
+version = "0.4.0"
+description = "Score your own target-indication pairs with TigerAI (GPT-5, ICES protocol) using your own OpenAI API key (Batch or standard API)"
 readme = "README.md"
 license = {text = "MIT"}
 requires-python = ">=3.9"
 dependencies = ["openai>=1.40", "numpy>=1.21", "requests>=2.25"]
 
 [project.scripts]
-tigerai-batch = "tigerai_batch.cli:main"
+tigerai-byok = "tigerai_byok.cli:main"
 
 [tool.setuptools]
-packages = ["tigerai_batch", "tigerai_batch.verification"]
+packages = ["tigerai_byok", "tigerai_byok.verification"]
 
 [tool.setuptools.package-data]
-tigerai_batch = ["data/*"]
+tigerai_byok = ["data/*"]

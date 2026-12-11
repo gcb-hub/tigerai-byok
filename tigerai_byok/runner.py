@@ -1,4 +1,4 @@
-"""OpenAI Batch API runner.
+"""Runner for the OpenAI Batch API (default) and the standard Responses API.
 
 All state lives in <out>/state.json, so `run` can be stopped and restarted at any time:
   * a pair is done when <out>/raw/<PAIR>.json exists (completed, ICES JSON parses with a valid verdict);
@@ -7,11 +7,13 @@ All state lives in <out>/state.json, so `run` can be stopped and restarted at an
     without counting as a round
   * spend limit: spend is estimated from the token usage the API returns, at the prices given; nothing
     new is submitted if spent + projected would exceed --max-usd
+  * standard API: requests run in parallel threads and each result is written as it arrives
 """
 from __future__ import annotations
 
 import json
 import time
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from datetime import datetime
 from pathlib import Path
 
@@ -40,7 +42,7 @@ class Pricing:
 
 class Runner:
     def __init__(self, pairs, out, client, pricing: Pricing, chunk=2000, max_rounds=3, max_usd=None, poll=120,
-                 project="tigerai-batch"):
+                 project="tigerai-byok"):
         self.rows = {r["pair_id"]: r for r in pairs}
         self.out = Path(out)
         self.raw = self.out / "raw"
@@ -67,7 +69,7 @@ class Runner:
         return {p for b in self.state["batches"] if not b.get("collected") for p in b["pairs"]}
 
     def attempts(self):
-        c = {}
+        c = dict(self.state.get("standard_attempts", {}))
         for b in self.state["batches"]:
             if b.get("counts_as_round", True):
                 for p in b["pairs"]:
@@ -126,6 +128,13 @@ class Runner:
             self.submit(todo[i:i + self.chunk], rnd, i // self.chunk + 1)
 
     # ---------------------------------------------------------------- results
+    def write_raw(self, p, body, **meta_extra):
+        r = self.rows[p]
+        meta = {"pair_id": p, "target_symbol": r["target"], "indication_name": r["indication"],
+                "timestamp": datetime.now().isoformat(), "prompt": "TigerAI ICES (manuscript prompt)", **meta_extra}
+        (self.raw / f"{p}.json").write_text(json.dumps({"metadata": meta, "response": body},
+                                                        indent=2, ensure_ascii=False))
+
     def collect(self, b, bt):
         n_ok = n_bad = tin = tout = 0
         bad = self.files / f"{b['name']}_invalid.jsonl"
@@ -146,13 +155,7 @@ class Runner:
                 tout += u.get("output_tokens", 0)
                 ans = parse_answer(body) if resp.get("status_code") == 200 else None
                 if ans is not None and p in self.rows:
-                    r = self.rows[p]
-                    meta = {"pair_id": p, "target_symbol": r["target"], "indication_name": r["indication"],
-                            "timestamp": datetime.now().isoformat(),
-                            "source": "batch_api", "prompt": "TigerAI ICES (manuscript prompt)",
-                            "batch_id": b["batch_id"], "batch_name": b["name"]}
-                    (self.raw / f"{p}.json").write_text(json.dumps({"metadata": meta, "response": body},
-                                                                    indent=2, ensure_ascii=False))
+                    self.write_raw(p, body, source="batch_api", batch_id=b["batch_id"], batch_name=b["name"])
                     n_ok += 1
                 else:
                     with open(bad, "a") as f:
@@ -200,6 +203,7 @@ class Runner:
                 f"active: {', '.join(act) or 'none'}")
 
     def run(self):
+        self.state.pop("guard_tripped", None)          # a resume may raise --max-usd
         while True:
             self.poll()
             if self.state.get("fatal"):
@@ -214,3 +218,59 @@ class Runner:
                     f"out={self.state['tokens']['output']:,}; est spend ${self.state['spent_usd']:.2f}")
                 return n == len(self.rows)
             time.sleep(self.poll_s)
+
+    # ---------------------------------------------------------------- standard API
+    def _call(self, p):
+        r = self.rows[p]
+        resp = self.client.responses.create(**build_request(r["target"], r["indication"]))
+        return resp.model_dump() if hasattr(resp, "model_dump") else resp
+
+    def run_standard(self, workers=8):
+        """Send each pending request to the standard Responses API, `workers` at a time."""
+        if self.inflight():
+            raise SystemExit("this run has Batch jobs in flight; finish it with `--api batch` first")
+        self.state.pop("guard_tripped", None)
+        att = self.state.setdefault("standard_attempts", {})
+        per = self.pricing.per_query() * 1.2
+        queue, running = self.pending(), {}
+        with ThreadPoolExecutor(max_workers=workers) as ex:
+            while queue or running:
+                while queue and len(running) < workers and not self.state.get("guard_tripped"):
+                    projected = self.state["spent_usd"] + (len(running) + 1) * per
+                    if self.max_usd is not None and projected > self.max_usd:
+                        log(f"SPEND GUARD: spent ~${self.state['spent_usd']:.2f}; another request would take the "
+                            f"projected total to ~${projected:.2f} > --max-usd {self.max_usd:.2f}. Not sending.")
+                        self.state["guard_tripped"] = True
+                        break
+                    p = queue.pop(0)
+                    att[p] = att.get(p, 0) + 1
+                    running[ex.submit(self._call, p)] = p
+                if not running:
+                    break
+                finished, _ = wait(running, return_when=FIRST_COMPLETED)
+                for fut in finished:
+                    p = running.pop(fut)
+                    try:
+                        body, err = fut.result(), None
+                    except Exception as e:  # noqa: BLE001
+                        body, err = {}, e
+                    u = body.get("usage") or {}
+                    tin, tout = u.get("input_tokens", 0), u.get("output_tokens", 0)
+                    self.state["spent_usd"] = round(self.state["spent_usd"] + self.pricing.cost(tin, tout), 4)
+                    self.state["tokens"]["input"] += tin
+                    self.state["tokens"]["output"] += tout
+                    if parse_answer(body) is not None:
+                        self.write_raw(p, body, source="standard_api", response_id=body.get("id"))
+                    else:
+                        why = err or f"status {body.get('status')!r}"
+                        retry = att[p] < self.max_rounds
+                        log(f"{p}: no valid answer ({why}){'; will retry' if retry else '; giving up'}")
+                        if retry:
+                            queue.append(p)
+                    self.save()
+                log(self.status_line())
+        self.save()
+        n = len(self.done())
+        log(f"FINISHED: {n}/{len(self.rows)} valid; tokens in={self.state['tokens']['input']:,} "
+            f"out={self.state['tokens']['output']:,}; est spend ${self.state['spent_usd']:.2f}")
+        return n == len(self.rows)

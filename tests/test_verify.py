@@ -1,10 +1,10 @@
-"""Offline tests of `tigerai-batch verify`: no API calls, no network, no cost.
+"""Offline tests of `tigerai-byok verify`: no API calls, no network, no cost.
 
 Four benchmark assessments of the TigerAI paper are verified with stored lookups (tests/fixtures/verify/
 lookup_cache.sqlite.gz) and the paper's stored agent answers, replayed by fake OpenAI clients for both the standard
 and the Batch API path. The labels must equal the released benchmark labels (expected.json).
 
-Needs the reference data (`tigerai-batch verify-data`, ~50 MB download); skipped otherwise.
+Needs the reference data (`tigerai-byok verify-data`, ~50 MB download); skipped otherwise.
 """
 import csv
 import gzip
@@ -22,7 +22,7 @@ from types import SimpleNamespace
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 
-from tigerai_batch import cli, verify_data  # noqa: E402
+from tigerai_byok import cli, verify_data  # noqa: E402
 
 FIX = HERE / "fixtures"
 VFX = FIX / "verify"
@@ -112,11 +112,11 @@ def _no_network(*a, **k):
     raise AssertionError("network access in an offline test")
 
 
-@unittest.skipUnless(verify_data.present(DATA), "reference data missing: run `tigerai-batch verify-data` first")
+@unittest.skipUnless(verify_data.present(DATA), "reference data missing: run `tigerai-byok verify-data` first")
 class TestVerify(unittest.TestCase):
     def setUp(self):
         import requests
-        from tigerai_batch.verification import config
+        from tigerai_byok.verification import config
         self.tmp = Path(tempfile.mkdtemp())
         self.env = os.environ.get("TIGERAI_CACHE_DIR")
         os.environ["TIGERAI_CACHE_DIR"] = str(self.tmp / "cache")
@@ -145,7 +145,7 @@ class TestVerify(unittest.TestCase):
 
     def tearDown(self):
         import requests
-        from tigerai_batch.verification import config
+        from tigerai_byok.verification import config
         requests.Session.get, requests.Session.post = self.get, self.post
         config.HTTP_CACHE_MAX_AGE_DAYS = self.max_age
         cli._client = self._client
@@ -236,10 +236,10 @@ class TestVerify(unittest.TestCase):
         self.assertEqual(list((self.run / "verify").glob("*-*.json")), [])
 
     def test_mesh_from_indication_name(self):
-        from tigerai_batch.verify_cmd import setup
+        from tigerai_byok.verify_cmd import setup
         setup(DATA)
-        from tigerai_batch.verification.pipeline import normalise_mesh
-        from tigerai_batch.verification.refdata import ref
+        from tigerai_byok.verification.pipeline import normalise_mesh
+        from tigerai_byok.verification.refdata import ref
         self.assertEqual(normalise_mesh(ref(), "", "Glomerulonephritis, IGA")[0], "D005922")
         self.assertEqual(normalise_mesh(ref(), "MESH:D000544", "anything")[0], "D000544")
         self.assertEqual(normalise_mesh(ref(), "", "not a disease name")[0], "")

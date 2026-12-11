@@ -8,6 +8,7 @@
 3. Full Batch lifecycle (run -> collect -> retry -> results.tsv) against a fake OpenAI client that
    replays stored GPT-5 responses, including a failed request and a queue-limit rejection.
 4. Dry run and spend limit.
+5. Standard API (--api standard): the same request, a failed call retried, spend limit.
 """
 import csv
 import gzip
@@ -24,8 +25,8 @@ from types import SimpleNamespace
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 
-from tigerai_batch import cli  # noqa: E402
-from tigerai_batch.request import MANUSCRIPT_MODEL, build_request, parse_answer  # noqa: E402
+from tigerai_byok import cli  # noqa: E402
+from tigerai_byok.request import MANUSCRIPT_MODEL, build_request, parse_answer  # noqa: E402
 
 FIX = HERE / "fixtures"
 
@@ -80,7 +81,17 @@ class FakeClient:
         self.fail_once, self.queue_rejected = set(fail_once), False
         self.files = SimpleNamespace(create=self._fcreate, content=self._fcontent)
         self.batches = SimpleNamespace(create=self._bcreate, retrieve=self._bretrieve)
+        self.responses = SimpleNamespace(create=self._rcreate)
         self.submitted_bodies = []
+        self.by_target = {}                          # target -> custom_id, for the standard API
+
+    def _rcreate(self, **body):
+        self.submitted_bodies.append(body)
+        p = self.by_target[body["input"][1]["content"][0]["text"]]
+        if p in self.fail_once:
+            self.fail_once.discard(p)
+            raise RuntimeError("simulated server error")
+        return SimpleNamespace(model_dump=lambda: stored(self.fixtures[p])["response"])
 
     def _id(self, p):
         self.n += 1
@@ -185,11 +196,51 @@ class TestEndToEnd(unittest.TestCase):
         self.assertIn("SPEND GUARD", buf.getvalue())
         self.assertEqual(fake.submitted_bodies, [])
 
+    def test_standard_api(self):
+        out = self.tmp / "std"
+        failing = next(iter(self.ids))
+        fake = FakeClient(self.ids, fail_once={failing})
+        rows = {p["pair_id"]: p for p in cli.read_pairs(self.tmp / "pairs.tsv")}
+        fake.by_target = {build_request(r["target"], r["indication"])["input"][1]["content"][0]["text"]: pid
+                          for pid, r in rows.items()}
+        cli._client = lambda a: fake
+        with redirect_stdout(io.StringIO()):
+            cli.main(["run", str(self.tmp / "pairs.tsv"), "--out", str(out), "--max-usd", "5", "--yes",
+                      "--api", "standard", "--workers", "2"])
+        st = json.loads((out / "state.json").read_text())
+        self.assertEqual(st["batches"], [])
+        self.assertEqual(st["standard_attempts"][failing], 2)                       # failed call retried
+        self.assertEqual(len(fake.submitted_bodies), len(self.ids) + 1)
+        for b in fake.submitted_bodies:
+            self.assertEqual(b, build_request(rows[fake.by_target[b["input"][1]["content"][0]["text"]]]["target"],
+                                              rows[fake.by_target[b["input"][1]["content"][0]["text"]]]["indication"]))
+        with open(out / "results.tsv", newline="") as fh:
+            res = {r["pair_id"]: r for r in csv.DictReader(fh, delimiter="\t")}
+        for pid, fx in self.ids.items():
+            self.assertEqual(float(res[pid]["ICES"]), float(parse_answer(stored(fx)["response"])["scores"]["ICES"]))
+            meta = json.loads((out / "raw" / f"{pid}.json").read_text())["metadata"]
+            self.assertEqual(meta["source"], "standard_api")
+        self.assertGreater(st["spent_usd"], 0)
+        # spend limit: full price, so one pair (~$0.13 projected) does not fit under $0.10
+        fake2 = FakeClient(self.ids)
+        cli._client = lambda a: fake2
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            cli.main(["run", str(self.tmp / "pairs.tsv"), "--out", str(self.tmp / "std2"), "--max-usd", "0.1",
+                      "--yes", "--api", "standard"])
+        self.assertIn("SPEND GUARD", buf.getvalue())
+        self.assertEqual(fake2.submitted_bodies, [])
+
     def test_estimate(self):
         buf = io.StringIO()
         with redirect_stdout(buf):
             cli.main(["estimate", str(self.tmp / "pairs.tsv")])
         self.assertIn("3 pairs", buf.getvalue())
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            cli.main(["estimate", str(self.tmp / "pairs.tsv"), "--api", "standard"])
+        self.assertIn("standard API", buf.getvalue())
+        self.assertIn("~$0.132 per pair", buf.getvalue())
 
 
 if __name__ == "__main__":

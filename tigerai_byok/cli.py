@@ -1,10 +1,11 @@
-"""tigerai-batch: TigerAI ICES assessments for your own target-indication pairs, with your own OpenAI API key.
+"""tigerai-byok: TigerAI ICES assessments for your own target-indication pairs, with your own OpenAI API key.
 
-  tigerai-batch estimate pairs.tsv                                # cost estimate; sends nothing
-  tigerai-batch run pairs.tsv --out runs/mine --max-usd 20        # asks, submits, waits, writes results.tsv
-  tigerai-batch run --out runs/mine --max-usd 20                  # resume a stopped run
-  tigerai-batch status --out runs/mine                            # check once, collect finished batches
-  tigerai-batch verify --out runs/mine --max-usd 5                # verification workflow on the results
+  tigerai-byok estimate pairs.tsv                                # cost estimate; sends nothing
+  tigerai-byok run pairs.tsv --out runs/mine --max-usd 20        # asks, submits, waits, writes results.tsv
+  tigerai-byok run pairs.tsv --out runs/now --max-usd 5 --api standard   # immediate answers, full price
+  tigerai-byok run --out runs/mine --max-usd 20                  # resume a stopped run
+  tigerai-byok status --out runs/mine                            # check once, collect finished batches
+  tigerai-byok verify --out runs/mine --max-usd 5                # verification workflow on the results
 
 pairs.tsv (or .csv) needs two columns, `target` and `indication`, e.g. TNFSF13 <tab> IgA nephropathy.
 An optional `mesh` column (MeSH descriptor ID, e.g. D005922) is used by `verify` for the condition check.
@@ -79,7 +80,7 @@ def _run_pairs(a) -> list[dict]:
             sys.exit(f"{out} already holds a run with a different pair list; use a new --out directory")
         return pairs
     if not a.pairs:
-        sys.exit(f"no run in {out}; give the pairs file: tigerai-batch run pairs.tsv --out {out} --max-usd ...")
+        sys.exit(f"no run in {out}; give the pairs file: tigerai-byok run pairs.tsv --out {out} --max-usd ...")
     pairs = read_pairs(a.pairs)
     out.mkdir(parents=True, exist_ok=True)
     _write_pairs(saved, pairs)
@@ -88,7 +89,7 @@ def _run_pairs(a) -> list[dict]:
 
 # ------------------------------------------------------------------------------------------- shared
 def _pricing(a):
-    return Pricing(a.usd_per_m_input, a.usd_per_m_output, a.batch_discount)
+    return Pricing(a.usd_per_m_input, a.usd_per_m_output, a.batch_discount if a.api == "batch" else 1.0)
 
 
 def _client(a):
@@ -99,12 +100,12 @@ def _client(a):
     key = os.environ.get("OPENAI_API_KEY")
     if not key:
         sys.exit("set your OpenAI API key in the OPENAI_API_KEY environment variable")
-    return OpenAI(api_key=key, max_retries=6, timeout=600)
+    return OpenAI(api_key=key, max_retries=6, timeout=1200)
 
 
-def _estimate_lines(n, pricing):
+def _estimate_lines(n, pricing, api):
     return [f"{n:,} pairs x ~{AVG_INPUT_TOKENS:,} input + ~{AVG_OUTPUT_TOKENS:,} output tokens per query",
-            f"at ${pricing.i}/M input, ${pricing.o}/M output, Batch factor {pricing.f}: "
+            f"{api} API at ${pricing.i}/M input, ${pricing.o}/M output, price factor {pricing.f}: "
             f"~${pricing.per_query():.3f} per pair, ~${n * pricing.per_query():,.2f} in total "
             f"(output length varies, so the actual cost can differ)"]
 
@@ -138,7 +139,7 @@ def write_results(out):
 
 # ------------------------------------------------------------------------------------------- commands
 def cmd_estimate(a):
-    for ln in _estimate_lines(len(read_pairs(a.pairs)), _pricing(a)):
+    for ln in _estimate_lines(len(read_pairs(a.pairs)), _pricing(a), a.api):
         log(ln)
 
 
@@ -151,17 +152,21 @@ def cmd_run(a):
     if a.dry_run:
         todo, paths = r.dry_run()
         log(f"dry run: {len(todo):,} requests written to {r.files}; nothing sent")
-        for ln in _estimate_lines(len(todo), pricing):
+        for ln in _estimate_lines(len(todo), pricing, a.api):
             log(ln)
         return
     todo = r.pending()
-    if todo and not r.state["batches"]:
-        for ln in _estimate_lines(len(todo), pricing):
+    if todo and not r.state["batches"] and not r.state.get("standard_attempts"):
+        for ln in _estimate_lines(len(todo), pricing, a.api):
             log(ln)
         log(f"spend limit: --max-usd {a.max_usd:,.2f}")
-        if not a.yes and input("Submit to the OpenAI Batch API with your key? Type 'yes': ").strip() != "yes":
+        q = f"Send to the OpenAI {'Batch' if a.api == 'batch' else 'standard'} API with your key? Type 'yes': "
+        if not a.yes and input(q).strip() != "yes":
             sys.exit("not submitted")
-    r.run()
+    if a.api == "batch":
+        r.run()
+    else:
+        r.run_standard(workers=a.workers)
     write_results(out)
 
 
@@ -208,7 +213,7 @@ def cmd_verify_data(a):
 
 # ------------------------------------------------------------------------------------------- main
 def main(argv=None):
-    ap = argparse.ArgumentParser(prog="tigerai-batch", description=__doc__,
+    ap = argparse.ArgumentParser(prog="tigerai-byok", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
 
@@ -218,17 +223,25 @@ def main(argv=None):
         g.add_argument("--usd-per-m-output", type=float, default=10.0)
         g.add_argument("--batch-discount", type=float, default=0.5, help="Batch API price factor")
 
+    def api(p, what):
+        p.add_argument("--api", choices=["batch", "standard"], default="batch",
+                       help=f"batch: OpenAI Batch API, half price, {what} (default); "
+                            "standard: immediate answers at full price")
+
     p = sub.add_parser("estimate", help="cost estimate for a pairs file; sends nothing")
     p.add_argument("pairs", help="TSV or CSV with columns target, indication")
+    api(p, "usually minutes to hours")
     pricing(p)
     p.set_defaults(fn=cmd_estimate)
 
-    p = sub.add_parser("run", help="submit the pairs to the Batch API, wait, and write results.tsv (resumable)")
+    p = sub.add_parser("run", help="score the pairs with your key, wait, and write results.tsv (resumable)")
     p.add_argument("pairs", nargs="?", help="TSV or CSV with columns target, indication (omit to resume)")
     p.add_argument("--out", required=True, help="run directory")
     p.add_argument("--max-usd", type=float, required=True, help="spend limit; nothing new is submitted beyond it")
     p.add_argument("--dry-run", action="store_true", help="write the request files only; send nothing")
     p.add_argument("--yes", action="store_true", help="skip the confirmation prompt")
+    api(p, "usually minutes to hours")
+    p.add_argument("--workers", type=int, default=8, help="parallel requests with --api standard (default 8)")
     p.add_argument("--chunk", type=int, default=2000, help=argparse.SUPPRESS)
     p.add_argument("--poll", type=int, default=120, help=argparse.SUPPRESS)
     pricing(p)
@@ -241,11 +254,10 @@ def main(argv=None):
     p = sub.add_parser("verify", help="run the verification and adjudication workflow on a run's results")
     p.add_argument("--out", required=True, help="run directory (with raw/ from `run`)")
     p.add_argument("--max-usd", type=float, required=True, help="spend limit for the verification agents")
-    p.add_argument("--api", choices=["batch", "standard"], default="batch",
-                   help="batch: OpenAI Batch API, half price, resumable (default); standard: immediate")
+    api(p, "resumable")
     p.add_argument("--mesh", help="TSV/CSV with target, indication, mesh: MeSH IDs for the condition check "
                                   "(otherwise the `mesh` column of the pairs file, or the indication name)")
-    p.add_argument("--data-dir", help="reference data directory (default ~/.cache/tigerai-batch/...)")
+    p.add_argument("--data-dir", help="reference data directory (default ~/.cache/tigerai-byok/...)")
     p.add_argument("--workers", type=int, default=4, help=argparse.SUPPRESS)
     p.add_argument("--poll", type=int, default=60, help=argparse.SUPPRESS)
     p.add_argument("--yes", action="store_true", help="skip the confirmation prompt")

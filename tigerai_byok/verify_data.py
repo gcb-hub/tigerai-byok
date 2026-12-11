@@ -16,7 +16,7 @@ FILES = ["verify_ref.sqlite", "sim.npy", "sim_ids.txt", "hgnc_complete_set.txt",
 
 
 def cache_root() -> Path:
-    return Path(os.environ.get("TIGERAI_CACHE_DIR") or Path.home() / ".cache" / "tigerai-batch")
+    return Path(os.environ.get("TIGERAI_CACHE_DIR") or Path.home() / ".cache" / "tigerai-byok")
 
 
 def default_dir() -> Path:
